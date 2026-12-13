@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "guinteract": {
+      "command": "./.venv/bin/python",
+      "args": ["-m", "guinteract"]
+    }
+  }
+}

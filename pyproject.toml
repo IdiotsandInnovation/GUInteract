@@ -1,0 +1,17 @@
+[project]
+name = "guinteract"
+version = "0.1.0"
+description = "MCP server that lets Claude Code see and control a GNOME/Wayland desktop, with a physical-ESC kill switch"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.2", "evdev>=1.6", "pillow>=10"]
+
+[project.scripts]
+guinteract = "guinteract.server:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["guinteract"]
