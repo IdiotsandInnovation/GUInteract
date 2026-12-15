@@ -16,6 +16,7 @@ from PIL import Image
 from . import keys
 from .capture import FrameGrabber
 from .killswitch import EscKillSwitch
+from . import mutter
 from .portal import PortalError, RemoteDesktopSession
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,13 @@ MAX_LONG_EDGE = int(os.environ.get("GUINTERACT_MAX_LONG_EDGE", 1568))
 MAX_PIXELS = int(os.environ.get("GUINTERACT_MAX_PIXELS", 1_150_000))
 IDLE_TIMEOUT = float(os.environ.get("GUINTERACT_IDLE_TIMEOUT", 120))
 ALLOW_NO_KILLSWITCH = os.environ.get("GUINTERACT_ALLOW_NO_KILLSWITCH") == "1"
+# "mutter" (GNOME's own API), "portal" (xdg-desktop-portal), or "auto" (mutter if present).
+BACKEND = os.environ.get("GUINTERACT_BACKEND", "auto")
+# Seconds the pointer takes to glide across the full screen diagonal (shorter moves are
+# proportionally quicker, with a floor). 0 = teleport instantly.
+GLIDE_SECONDS = float(os.environ.get("GUINTERACT_GLIDE", 0.6))
+GLIDE_MIN_SECONDS = 0.12
+GLIDE_STEP = 1 / 120  # pointer update interval
 
 
 class Stopped(RuntimeError):
@@ -55,7 +63,7 @@ class Controller:
 
     # ------------------------------------------------------------ stop / kill
     def _on_escape(self):
-        self.stop("the user pressed ESC")
+        self.stop("the user pressed Ctrl+Esc")
 
     def _on_portal_closed(self):
         self.stop("the user ended screen sharing / remote control from the desktop")
@@ -114,12 +122,14 @@ class Controller:
         self.check()
         if not self.killswitch.available and not ALLOW_NO_KILLSWITCH:
             raise RuntimeError(
-                "Refusing to control the desktop: the ESC kill switch is unavailable ("
+                "Refusing to control the desktop: the Ctrl+Esc kill switch is unavailable ("
                 + self.killswitch.describe() + "). Ask the user to run "
                 "`sudo usermod -aG input $USER` and log out and back in.")
         if self.session is None or not self.session.active:
             self._teardown(release=False)
-            session = RemoteDesktopSession(on_closed=self._on_portal_closed)
+            use_mutter = BACKEND == "mutter" or (BACKEND == "auto" and mutter.available())
+            cls = mutter.MutterSession if use_mutter else RemoteDesktopSession
+            session = cls(on_closed=self._on_portal_closed)
             session.start()  # may show a one-time permission dialog
             self.check()
             self.session = session
@@ -151,7 +161,7 @@ class Controller:
         except Stopped:
             raise
         except Exception:
-            self.check()  # if ESC caused the failure, report that instead
+            self.check()  # if Ctrl+Esc caused the failure, report that instead
             raise
 
     # ------------------------------------------------------------ coordinates
@@ -199,15 +209,31 @@ class Controller:
         with self.lock:
             self.ensure_session()
             lx, ly = self.to_logical(x, y)
-            self._guard(lambda: self._s().pointer_abs(lx, ly))
-            self.cursor = (lx, ly)
+            self._guard(lambda: self._glide(lx, ly))
 
-    def _smooth_move(self, lx: float, ly: float, steps: int = 12, dt: float = 0.01):
+    def _glide(self, lx: float, ly: float, min_seconds: float = GLIDE_MIN_SECONDS,
+               force: bool = False) -> None:
+        """Move the pointer visibly from its last position to (lx, ly) with ease-in-out,
+        so the user can follow where it is about to click. Checks the kill switch on
+        every step."""
         sx, sy = self.cursor
+        dist = math.hypot(lx - sx, ly - sy)
+        diag = math.hypot(*self.logical) or 1.0
+        if dist < 2 or (GLIDE_SECONDS <= 0 and not force):
+            duration = 0.0
+        else:
+            duration = max(min_seconds, max(GLIDE_SECONDS, 0) * math.sqrt(dist / diag))
+        steps = max(1, int(duration / GLIDE_STEP))
+        start = time.monotonic()
         for i in range(1, steps + 1):
             t = i / steps
-            self._s().pointer_abs(sx + (lx - sx) * t, sy + (ly - sy) * t)
-            time.sleep(dt)
+            e = t * t * t * (t * (t * 6 - 15) + 10)  # smootherstep easing
+            self._s().pointer_abs(sx + (lx - sx) * e, sy + (ly - sy) * e)
+            self.cursor = (sx + (lx - sx) * e, sy + (ly - sy) * e)
+            if i < steps:  # pace against the clock so slow D-Bus calls don't stretch it
+                delay = start + duration * (i / steps) - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
         self.cursor = (lx, ly)
 
     def click(self, x, y, button="left", count=1, modifiers: list[str] | None = None):
@@ -218,10 +244,8 @@ class Controller:
             lx, ly = self.to_logical(x, y) if x is not None else self.cursor
 
             def do():
-                s = self._s()
-                s.pointer_abs(lx, ly)
-                self.cursor = (lx, ly)
-                time.sleep(0.03)
+                self._glide(lx, ly)
+                time.sleep(0.05)
                 self._press_keys(mods)
                 try:
                     for _ in range(count):
@@ -242,14 +266,14 @@ class Controller:
             a, b = self.to_logical(x1, y1), self.to_logical(x2, y2)
 
             def do():
-                self._s().pointer_abs(*a)
-                self.cursor = a
+                self._glide(*a)
                 time.sleep(0.05)
                 self._s().pointer_button(btn, True)
                 self.held_buttons.add(btn)
                 try:
                     time.sleep(0.08)
-                    self._smooth_move(*b, steps=25, dt=0.015)
+                    # Never instantaneous: apps need intermediate motion to register a drag.
+                    self._glide(*b, min_seconds=0.3, force=True)
                     time.sleep(0.08)
                 finally:
                     if self.session and self.session.active:
@@ -263,8 +287,7 @@ class Controller:
             self.ensure_session()
             if x is not None:
                 lx, ly = self.to_logical(x, y)
-                self._guard(lambda: self._s().pointer_abs(lx, ly))
-                self.cursor = (lx, ly)
+                self._guard(lambda: self._glide(lx, ly))
                 time.sleep(0.03)
             for _ in range(amount):
                 self._guard(lambda: self._s().scroll_discrete(axis, sign))
@@ -333,7 +356,7 @@ class Controller:
         lines = [
             f"stopped: {self.stopped_reason or 'no'}",
             f"portal session active: {bool(self.session and self.session.active)}",
-            f"ESC kill switch: {'available' if self.killswitch.available else 'UNAVAILABLE'}"
+            f"Ctrl+Esc kill switch: {'available' if self.killswitch.available else 'UNAVAILABLE'}"
             f" ({self.killswitch.describe()}); armed: {self.killswitch.armed.is_set()}",
         ]
         if self.shot != (0, 0):

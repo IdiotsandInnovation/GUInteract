@@ -28,7 +28,7 @@ mcp = FastMCP(
         "Control the user's GNOME desktop: take screenshots, move/click the mouse, scroll, "
         "drag, type and press keys. All x/y coordinates are pixels in the screenshot image "
         "returned by `screenshot` (not physical screen pixels). Always take a screenshot "
-        "first and after actions to verify the result. The user can press ESC on their "
+        "first and after actions to verify the result. The user can press Ctrl+Esc on their "
         "physical keyboard at any time to terminate the interaction; if a tool reports the "
         "interaction was TERMINATED, stop immediately and do not retry."),
 )
@@ -37,7 +37,7 @@ ctl = Controller()
 
 def tool(fn):
     """Register a tool whose exception messages reach the model (the SDK hides them
-    otherwise, and the model must see e.g. the ESC termination notice)."""
+    otherwise, and the model must see e.g. the Ctrl+Esc termination notice)."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         try:
@@ -162,7 +162,7 @@ def wait(seconds: float = 1.0, screenshot: bool = True) -> str | list:
 
 @tool
 def status() -> str:
-    """Report whether desktop control is active, stopped, and if the ESC kill switch works."""
+    """Report whether desktop control is active, stopped, and if the Ctrl+Esc kill switch works."""
     return ctl.status()
 
 

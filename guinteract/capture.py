@@ -22,10 +22,11 @@ _PIL_RAW = {"BGRx": "BGRA", "BGRA": "BGRA", "RGBx": "RGBA", "RGBA": "RGBA",
 
 
 class FrameGrabber:
-    def __init__(self, pw_fd: int, node_id: int):
+    def __init__(self, pw_fd: int | None, node_id: int):
         caps = "video/x-raw,format={ %s }" % ", ".join(_PIL_RAW)
         self.pipeline = Gst.parse_launch(
-            f"pipewiresrc fd={pw_fd} path={node_id} always-copy=true keepalive-time=1000 "
+            f"pipewiresrc {'' if pw_fd is None else f'fd={pw_fd} '}path={node_id} "
+            "always-copy=true keepalive-time=1000 "
             f"! {caps} ! appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false")
         self._sample = None
         self._stamp = 0.0

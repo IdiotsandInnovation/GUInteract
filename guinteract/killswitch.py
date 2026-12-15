@@ -1,9 +1,10 @@
-"""Physical-ESC kill switch.
+"""Physical Ctrl+Esc kill switch.
 
-Reads every keyboard under /dev/input passively (no grab, so apps still get the key)
-and calls `on_escape` when a *physical* ESC press is seen. Keys injected through the
-remote-desktop portal never appear on these kernel devices, so the agent pressing
-Escape itself cannot trip the switch.
+Reads every keyboard under /dev/input passively (no grab, so apps still get the keys)
+and calls `on_escape` when Esc is pressed while a Ctrl key is physically held (Ctrl may
+be on a different keyboard than Esc). Keys injected through the remote-desktop API
+never appear on these kernel devices, so the agent pressing Ctrl+Esc itself cannot trip
+the switch.
 
 Needs read access to /dev/input/event* (i.e. membership in the `input` group).
 """
@@ -84,6 +85,30 @@ class EscKillSwitch:
             except OSError:
                 pass
 
+    _CTRL = (ecodes.KEY_LEFTCTRL, ecodes.KEY_RIGHTCTRL)
+
+    def _ctrl_held(self, batch, esc_ev) -> bool:
+        """Is a Ctrl key down at the moment of this Esc press?"""
+        # Ctrl may have been pressed or released earlier in the same batch of events.
+        state = None
+        for ev in batch:
+            if ev is esc_ev:
+                break
+            if ev.type == ecodes.EV_KEY and ev.code in self._CTRL:
+                state = ev.value != 0
+        if state is not None:
+            return state
+        # Otherwise ask the kernel for the current key state of every keyboard.
+        with self._lock:
+            devices = list(self._devices.values())
+        for dev in devices:
+            try:
+                if any(k in self._CTRL for k in dev.active_keys()):
+                    return True
+            except OSError:
+                pass
+        return False
+
     def _run(self):
         last_scan = time.monotonic()
         while True:
@@ -102,9 +127,25 @@ class EscKillSwitch:
                     continue
                 for ev in events:
                     if (ev.type == ecodes.EV_KEY and ev.code == ecodes.KEY_ESC
-                            and ev.value == 1 and self.armed.is_set()):
-                        log.warning("physical ESC pressed on %s", dev.name)
+                            and ev.value == 1 and self.armed.is_set()
+                            and self._ctrl_held(events, ev)):
+                        log.warning("physical Ctrl+Esc pressed on %s", dev.name)
                         try:
                             self.on_escape()
                         except Exception:  # never let the watcher die
                             log.exception("on_escape failed")
+
+
+if __name__ == "__main__":  # manual check: python -m guinteract.killswitch
+    import sys
+    ks = EscKillSwitch(lambda: print("Ctrl+Esc detected - the kill switch works.", flush=True))
+    print(ks.describe())
+    if not ks.available:
+        sys.exit(1)
+    ks.armed.set()
+    print("Press Ctrl+Esc (plain Esc should do nothing). Ctrl+C to quit.", flush=True)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
